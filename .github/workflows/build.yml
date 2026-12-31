@@ -28,11 +28,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: 🔐 Embed Entitlements and Package into IPA
+      - name: 🔐 Embed Privacy Manifest, Entitlements and Package into IPA
         run: |
           APP_PATH="build_output/Build/Products/Release-iphoneos/StackLaunch.app"
           WIDGET_PATH="$APP_PATH/PlugIns/StackLaunchWidget.appex"
-          
+
+          echo "Copie du manifeste PrivacyInfo.xcprivacy dans l'app et le widget..."
+          cp -f ios/StackLaunch/PrivacyInfo.xcprivacy "$APP_PATH/PrivacyInfo.xcprivacy"
+          if [ -d "$WIDGET_PATH" ]; then
+            cp -f ios/StackLaunch/PrivacyInfo.xcprivacy "$WIDGET_PATH/PrivacyInfo.xcprivacy"
+          fi
+
           echo "Injection des entitlements App Group via signature ad-hoc..."
           if [ -d "$WIDGET_PATH" ]; then
             codesign --force --sign - --entitlements ios/StackLaunchWidget/StackLaunchWidget.entitlements "$WIDGET_PATH"
@@ -58,7 +64,7 @@ jobs:
           if [ "${{ github.ref_type }}" = "tag" ]; then
             echo "tag=${{ github.ref_name }}" >> $GITHUB_OUTPUT
           else
-            echo "tag=v1.0.0" >> $GITHUB_OUTPUT
+            echo "tag=v1.1.0" >> $GITHUB_OUTPUT
           fi
 
       - name: 🚀 Publish GitHub Release

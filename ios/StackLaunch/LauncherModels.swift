@@ -6,7 +6,7 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-public let defaultAppGroupIdentifier = "group.app.rork.7xhlz1b8jysl5d26x7cks.stacklaunch"
+public let defaultAppGroupIdentifier = "group.com.jetuil.stacklaunch"
 public let widgetConfigurationsKey = "widgetConfigurations"
 public let appLibraryKey = "globalAppLibrary"
 public let snapshotFileName = "stacklaunch_data.json"
@@ -48,7 +48,7 @@ public enum WidgetFormatSize: String, Codable, CaseIterable, Identifiable, Senda
 // MARK: - Résolveur dynamique d'App Group
 public enum AppGroupHelper {
     public static let fallbackIdentifier = defaultAppGroupIdentifier
-    public static let alternativeIdentifier = "group.app.rork.7xhlz1b8jysl5d26x7cks"
+    public static let alternativeIdentifier = "group.com.jetuil.stacklaunch"
 
     /// Résout dynamiquement l'identifiant App Group valide actif
     public static var activeIdentifier: String {
@@ -58,7 +58,7 @@ public enum AppGroupHelper {
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: alternativeIdentifier) != nil {
             return alternativeIdentifier
         }
-        // Recherche dans embedded.mobileprovision au cas où un outil de signature (AltStore, etc.) a réécrit l'App Group
+        // Recherche dans embedded.mobileprovision si le préfixe d'App Group diffère selon le profil de provisionnement
         if let provisionURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
            let content = try? String(contentsOf: provisionURL, encoding: .isoLatin1) {
             let pattern = #"<string>(group\.[^<]+)</string>"#

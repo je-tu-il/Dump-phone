@@ -1,12 +1,21 @@
+import Combine
+import Foundation
+import StoreKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 // MARK: - Écran Principal
 struct ContentView: View {
     @StateObject private var store = SharedConfigurationStore()
+    @AppStorage("stacklaunch.language.v1") private var language = "fr"
+    @AppStorage("stacklaunch.hideOnboarding.v1") private var hideOnboarding = false
     @State private var showingReloadAlert = false
     @State private var showingCatalogSheet = false
     @State private var showingCustomAppSheet = false
+    @State private var showingSettingsSheet = false
+
+    private var isEnglish: Bool { language == "en" }
 
     var body: some View {
         NavigationStack {
@@ -26,6 +35,15 @@ struct ContentView: View {
                         heroView
                     }
                     .listRowBackground(Color.clear)
+
+                    if !hideOnboarding {
+                        Section {
+                            WidgetOnboardingCard(isEnglish: isEnglish) {
+                                withAnimation { hideOnboarding = true }
+                            }
+                        }
+                        .listRowBackground(Color.clear)
+                    }
 
                     // Section des Piles de Widgets
                     Section {
@@ -97,18 +115,24 @@ struct ContentView: View {
                     }
 
                     // Section Système & Synchronisation
-                    Section("Système & Synchronisation") {
+                    Section(isEnglish ? "Sync & Settings" : "Système & Réglages") {
                         Button {
                             store.forceReload()
                             showingReloadAlert = true
                         } label: {
-                            Label("Actualiser les widgets maintenant", systemImage: "arrow.clockwise.circle.fill")
+                            Label(
+                                isEnglish ? "Refresh widgets now" : "Actualiser les widgets maintenant",
+                                systemImage: "arrow.clockwise.circle.fill"
+                            )
                         }
 
-                        NavigationLink {
-                            DiagnosticView(store: store)
+                        Button {
+                            showingSettingsSheet = true
                         } label: {
-                            Label("Diagnostics & Logs App Group", systemImage: "terminal.fill")
+                            Label(
+                                isEnglish ? "Settings, Pro & Widget Guide" : "Réglages, Pro & Guide Widget",
+                                systemImage: "gearshape.fill"
+                            )
                         }
                     }
                 }
@@ -117,6 +141,14 @@ struct ContentView: View {
             .navigationTitle("StackLaunch")
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        showingSettingsSheet = true
+                    } label: {
+                        Label(isEnglish ? "Settings" : "Réglages", systemImage: "gearshape.fill")
+                    }
+                    .tint(.cyan)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         store.addConfiguration()
@@ -138,6 +170,9 @@ struct ContentView: View {
                 AddCustomAppView { customApp in
                     store.addToLibrary(customApp)
                 }
+            }
+            .sheet(isPresented: $showingSettingsSheet) {
+                StackLaunchSettingsSheet(store: store)
             }
             .alert("Widgets actualisés", isPresented: $showingReloadAlert) {
                 Button("OK", role: .cancel) {}
@@ -1242,5 +1277,429 @@ private struct DiagnosticView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - StoreKit 2 Manager (StackLaunch Pro)
+
+@MainActor
+private final class StackLaunchProStore: ObservableObject {
+    static let lifetimeProductID = "com.jetuil.stacklaunch.pro.lifetime"
+    static let monthlyProductID = "com.jetuil.stacklaunch.pro.monthly"
+    static let productIDs = [lifetimeProductID, monthlyProductID]
+
+    @Published private(set) var products: [StoreKit.Product] = []
+    @Published private(set) var isPro = false
+    @Published private(set) var isLoading = false
+    @Published var statusMessage: String?
+
+    enum VerificationFailure: Error {
+        case unverified
+    }
+
+    func product(for id: String) -> StoreKit.Product? {
+        products.first { $0.id == id }
+    }
+
+    func displayPrice(for id: String, isEnglish: Bool) -> String {
+        if let product = product(for: id) {
+            return product.displayPrice
+        }
+        if id == Self.lifetimeProductID {
+            return isEnglish ? "€4.99" : "4,99 €"
+        }
+        return isEnglish ? "€1.99" : "1,99 €"
+    }
+
+    func loadProducts() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let loaded = try await StoreKit.Product.products(for: Self.productIDs)
+            products = loaded.sorted { $0.id < $1.id }
+        } catch {
+            // Fallback pricing remains visible when offline or unconfigured.
+        }
+        await refreshEntitlements()
+    }
+
+    func listenForTransactions() async {
+        for await result in StoreKit.Transaction.updates {
+            if let transaction = try? verify(result) {
+                await transaction.finish()
+                await refreshEntitlements()
+            }
+        }
+    }
+
+    func refreshEntitlements() async {
+        var unlocked = false
+        for await result in StoreKit.Transaction.currentEntitlements {
+            if let transaction = try? verify(result),
+               Self.productIDs.contains(transaction.productID),
+               transaction.revocationDate == nil {
+                unlocked = true
+            }
+        }
+        isPro = unlocked
+    }
+
+    func purchase(productID: String, isEnglish: Bool) async {
+        statusMessage = nil
+        if product(for: productID) == nil {
+            await loadProducts()
+        }
+        guard let target = product(for: productID) else {
+            statusMessage = isEnglish
+                ? "App Store products are currently unavailable. Check your connection and try again."
+                : "Les offres App Store sont momentanément indisponibles. Vérifiez votre connexion et réessayez."
+            return
+        }
+
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let result = try await target.purchase()
+            switch result {
+            case .success(let verification):
+                let transaction = try verify(verification)
+                await transaction.finish()
+                await refreshEntitlements()
+                statusMessage = isEnglish ? "Thank you! StackLaunch Pro is active." : "Merci ! StackLaunch Pro est activé."
+            case .userCancelled:
+                break
+            case .pending:
+                statusMessage = isEnglish ? "Purchase pending approval." : "Achat en attente de validation."
+            @unknown default:
+                break
+            }
+        } catch {
+            statusMessage = isEnglish
+                ? "Purchase could not be completed. Please try again."
+                : "L'achat n'a pas pu être finalisé. Veuillez réessayer."
+        }
+    }
+
+    func restorePurchases(isEnglish: Bool) async {
+        statusMessage = nil
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            try await StoreKit.AppStore.sync()
+            await refreshEntitlements()
+            statusMessage = isPro
+                ? (isEnglish ? "Purchases restored. StackLaunch Pro is active." : "Achats restaurés. StackLaunch Pro est actif.")
+                : (isEnglish ? "No previous StackLaunch Pro purchase found." : "Aucun achat StackLaunch Pro précédent trouvé.")
+        } catch {
+            statusMessage = isEnglish
+                ? "Could not restore purchases right now."
+                : "Impossible de restaurer les achats pour le moment."
+        }
+    }
+
+    private func verify<T>(_ result: StoreKit.VerificationResult<T>) throws -> T {
+        switch result {
+        case .unverified:
+            throw VerificationFailure.unverified
+        case .verified(let safe):
+            return safe
+        }
+    }
+}
+
+// MARK: - Guide d'ajout de Widget (Onboarding)
+
+private struct WidgetOnboardingCard: View {
+    let isEnglish: Bool
+    var onDismiss: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(
+                    isEnglish ? "How to add your widget" : "Comment ajouter votre widget",
+                    systemImage: "sparkles.rectangle.stack"
+                )
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(.cyan)
+                Spacer()
+                if let onDismiss {
+                    Button {
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isEnglish ? "Hide guide" : "Masquer le guide")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                stepRow("1", isEnglish
+                        ? "Long-press an empty space on your iPhone Home Screen until apps jiggle."
+                        : "Maintenez le doigt sur votre écran d'accueil iPhone jusqu'à ce que les icônes vibrent.")
+                stepRow("2", isEnglish
+                        ? "Tap Edit > Add Widget (or the + button in the top-left corner)."
+                        : "Touchez Modifier > Ajouter un widget (ou le bouton + en haut à gauche).")
+                stepRow("3", isEnglish
+                        ? "Search for \"StackLaunch\" and choose Small, Medium, or Large."
+                        : "Recherchez « StackLaunch » puis choisissez Petit, Rectangle ou Méga.")
+                stepRow("4", isEnglish
+                        ? "Long-press the added widget > Edit Widget to pick any custom stack."
+                        : "Maintenez le widget ajouté > Modifier le widget pour choisir la pile à afficher.")
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private func stepRow(_ number: String, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.black)
+                .frame(width: 18, height: 18)
+                .background(Color.cyan, in: Circle())
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.85))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: - Feuille Réglages, Pro & À propos
+
+private struct StackLaunchSettingsSheet: View {
+    @ObservedObject var store: SharedConfigurationStore
+    @StateObject private var proStore = StackLaunchProStore()
+    @AppStorage("stacklaunch.language.v1") private var language = "fr"
+    @AppStorage("stacklaunch.hideOnboarding.v1") private var hideOnboarding = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var isEnglish: Bool { language == "en" }
+
+    private var appVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "2"
+        return "\(short) (\(build))"
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                // Onboarding Widget Guide
+                Section {
+                    WidgetOnboardingCard(isEnglish: isEnglish)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                }
+
+                // StackLaunch Pro (StoreKit 2)
+                Section(isEnglish ? "StackLaunch Pro" : "StackLaunch Pro") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Label("StackLaunch Pro", systemImage: "crown.fill")
+                                .font(.headline)
+                                .foregroundStyle(.cyan)
+                            Spacer()
+                            if proStore.isPro {
+                                Text(isEnglish ? "ACTIVE" : "ACTIF")
+                                    .font(.caption2.weight(.black))
+                                    .foregroundStyle(.black)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.cyan, in: Capsule())
+                            }
+                        }
+
+                        Text(isEnglish
+                             ? "Unlock unlimited minimalist launcher stacks, custom icon styles, and support indie development."
+                             : "Débloquez un nombre illimité de piles minimalistes, tous les styles d'icônes et soutenez le développement indépendant.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        if !proStore.isPro {
+                            Button {
+                                Task { await proStore.purchase(productID: StackLaunchProStore.lifetimeProductID, isEnglish: isEnglish) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(isEnglish ? "Lifetime Unlock" : "Accès à vie")
+                                            .font(.subheadline.weight(.bold))
+                                        Text(isEnglish ? "One-time purchase" : "Achat unique sans renouvellement")
+                                            .font(.caption2)
+                                            .opacity(0.8)
+                                    }
+                                    Spacer()
+                                    Text(proStore.displayPrice(for: StackLaunchProStore.lifetimeProductID, isEnglish: isEnglish))
+                                        .font(.headline)
+                                }
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.cyan, in: RoundedRectangle(cornerRadius: 12))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(proStore.isLoading)
+
+                            Button {
+                                Task { await proStore.purchase(productID: StackLaunchProStore.monthlyProductID, isEnglish: isEnglish) }
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(isEnglish ? "Monthly Pro" : "Pro Mensuel")
+                                            .font(.subheadline.weight(.bold))
+                                        Text(isEnglish ? "Cancel anytime" : "Sans engagement")
+                                            .font(.caption2)
+                                            .opacity(0.8)
+                                    }
+                                    Spacer()
+                                    Text("\(proStore.displayPrice(for: StackLaunchProStore.monthlyProductID, isEnglish: isEnglish))\(isEnglish ? "/mo" : "/mois")")
+                                        .font(.headline)
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.cyan.opacity(0.6), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(proStore.isLoading)
+                        }
+
+                        Button {
+                            Task { await proStore.restorePurchases(isEnglish: isEnglish) }
+                        } label: {
+                            HStack {
+                                Spacer()
+                                if proStore.isLoading {
+                                    ProgressView().tint(.cyan)
+                                } else {
+                                    Text(isEnglish ? "Restore Purchases" : "Restaurer les achats")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.cyan)
+                                }
+                                Spacer()
+                            }
+                            .frame(minHeight: 32)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(proStore.isLoading)
+
+                        if let status = proStore.statusMessage {
+                            Text(status)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.cyan)
+                        }
+
+                        Text(isEnglish
+                             ? "Monthly subscription auto-renews unless cancelled at least 24 hours before the end of the current period. Payment is charged to your Apple Account. Manage or cancel anytime in iOS Settings > Apple Account > Subscriptions. Lifetime unlock is a one-time non-consumable purchase."
+                             : "L'abonnement mensuel se renouvelle automatiquement sauf annulation au moins 24 h avant la fin de la période en cours. Le paiement est facturé sur votre compte Apple. Gérez ou annulez dans Réglages iOS > Compte Apple > Abonnements. L'accès à vie est un achat unique sans renouvellement.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                // Langue & Préférences
+                Section(isEnglish ? "Preferences" : "Préférences") {
+                    Picker(isEnglish ? "Language" : "Langue", selection: $language) {
+                        Text("Français").tag("fr")
+                        Text("English").tag("en")
+                    }
+                    .pickerStyle(.segmented)
+
+                    Toggle(
+                        isEnglish ? "Show widget setup guide on Home" : "Afficher le guide widget à l'accueil",
+                        isOn: Binding(
+                            get: { !hideOnboarding },
+                            set: { hideOnboarding = !$0 }
+                        )
+                    )
+                }
+
+                // Confidentialité & Support
+                Section(isEnglish ? "Privacy, Terms & Support" : "Confidentialité, CGU & Support") {
+                    NavigationLink {
+                        StackLaunchLegalView(isEnglish: isEnglish)
+                    } label: {
+                        Label(
+                            isEnglish ? "Privacy Policy & Terms of Use" : "Confidentialité & Conditions d'utilisation",
+                            systemImage: "hand.raised.fill"
+                        )
+                    }
+
+                    NavigationLink {
+                        DiagnosticView(store: store)
+                    } label: {
+                        Label(
+                            isEnglish ? "Advanced Widget Diagnostics" : "Diagnostics avancés App Group",
+                            systemImage: "wrench.and.screwdriver.fill"
+                        )
+                    }
+
+                    LabeledContent("Version", value: appVersion)
+                }
+            }
+            .navigationTitle(isEnglish ? "Settings & Pro" : "Réglages & Pro")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(isEnglish ? "Done" : "Fermer") { dismiss() }
+                        .tint(.cyan)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            await proStore.loadProducts()
+        }
+        .task {
+            await proStore.listenForTransactions()
+        }
+    }
+}
+
+private struct StackLaunchLegalView: View {
+    let isEnglish: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Group {
+                    Text(isEnglish ? "Privacy Policy" : "Politique de confidentialité")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.cyan)
+
+                    Text(isEnglish
+                         ? "StackLaunch operates locally on your device. We do not collect personal information, usage telemetry, crash analytics, or advertising identifiers."
+                         : "StackLaunch fonctionne localement sur votre appareil. Nous ne collectons aucune donnée personnelle, télémétrie d'usage, analyse ni identifiant publicitaire.")
+
+                    Text(isEnglish
+                         ? "• Local & App Group Storage: Your widget stacks, app shortcuts, and downloaded icons are stored strictly inside your device's shared App Group container (group.com.jetuil.stacklaunch) so the Home Screen widget can read them.\n• Optional App Store Icon Lookup: Only when you explicitly search an App Store ID, StackLaunch queries Apple's public iTunes Lookup API to fetch the app title and icon.\n• Purchases: Optional StackLaunch Pro purchases are processed exclusively by Apple via StoreKit 2."
+                         : "• Stockage local & App Group : Vos piles de widgets, raccourcis d'apps et icônes téléchargées sont stockés uniquement dans le conteneur App Group local (group.com.jetuil.stacklaunch) afin que votre widget puisse les lire.\n• Recherche d'icône App Store optionnelle : Uniquement lorsque vous saisissez volontairement un identifiant App Store, StackLaunch interroge l'API publique Apple iTunes Lookup pour récupérer le nom et l'icône.\n• Achats : Les achats optionnels StackLaunch Pro sont traités exclusivement par Apple via StoreKit 2.")
+                }
+
+                Divider()
+
+                Group {
+                    Text(isEnglish ? "Terms of Use" : "Conditions d'utilisation")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.cyan)
+
+                    Text(isEnglish
+                         ? "StackLaunch opens third-party apps exclusively through standard, publicly supported iOS URL schemes. Third-party app names referenced in the optional catalog remain the trademarks of their respective owners. Auto-renewable subscriptions follow Apple's Standard EULA and renew automatically unless cancelled at least 24 hours before renewal."
+                         : "StackLaunch ouvre les applications tierces uniquement via les schémas d'URL publics pris en charge par iOS. Les noms d'applications cités dans le catalogue optionnel restent la propriété de leurs détenteurs de marques respectifs. Les abonnements à renouvellement automatique suivent le contrat EULA standard d'Apple et se renouvellent sauf annulation au moins 24 h avant l'échéance.")
+                }
+            }
+            .font(.subheadline)
+            .padding(20)
+        }
+        .navigationTitle(isEnglish ? "Privacy & Terms" : "Confidentialité & CGU")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

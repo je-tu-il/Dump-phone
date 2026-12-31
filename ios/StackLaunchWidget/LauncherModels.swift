@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import os
 
-public let defaultAppGroupIdentifier = "group.app.rork.7xhlz1b8jysl5d26x7cks.stacklaunch"
+public let defaultAppGroupIdentifier = "group.com.jetuil.stacklaunch"
 public let widgetConfigurationsKey = "widgetConfigurations"
 public let appLibraryKey = "globalAppLibrary"
 public let snapshotFileName = "stacklaunch_data.json"
@@ -44,7 +44,7 @@ public enum WidgetFormatSize: String, Codable, CaseIterable, Identifiable, Senda
 // MARK: - Résolveur dynamique d'App Group
 public enum AppGroupHelper {
     public static let fallbackIdentifier = defaultAppGroupIdentifier
-    public static let alternativeIdentifier = "group.app.rork.7xhlz1b8jysl5d26x7cks"
+    public static let alternativeIdentifier = "group.com.jetuil.stacklaunch"
 
     public static var activeIdentifier: String {
         if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: fallbackIdentifier) != nil {
@@ -411,7 +411,7 @@ extension Color {
 
 // MARK: - Lecteur Résilient pour le Widget
 public enum SharedWidgetReader {
-    private static let logger = Logger(subsystem: "app.rork.stacklaunch.widget", category: "SharedWidgetReader")
+    private static let logger = Logger(subsystem: "com.jetuil.stacklaunch.widget", category: "SharedWidgetReader")
 
     public static func configurations() -> [WidgetConfigurationList] {
         var library: [LauncherApplication] = []

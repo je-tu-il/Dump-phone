@@ -45,7 +45,6 @@ public enum PredefinedAppsDatabase {
         PredefinedApp(name: "Photos", urlScheme: "photos-redirect://", appStoreId: "0-photos", iconName: "photo.fill", category: appleCategory, bundleIdentifier: "com.apple.mobileslideshow"),
         PredefinedApp(name: "Appareil photo", urlScheme: "camera://", appStoreId: "0-camera", iconName: "camera.fill", category: appleCategory, bundleIdentifier: "com.apple.camera"),
         PredefinedApp(name: "Plans", urlScheme: "maps://", appStoreId: "0-maps", iconName: "map.fill", category: appleCategory, bundleIdentifier: "com.apple.Maps"),
-        PredefinedApp(name: "Réglages", urlScheme: "App-prefs://", appStoreId: "0-settings", iconName: "gear", category: appleCategory, bundleIdentifier: "com.apple.Preferences"),
         PredefinedApp(name: "Horloge", urlScheme: "clock-alarm://", appStoreId: "0-clock", iconName: "clock.fill", category: appleCategory, bundleIdentifier: "com.apple.mobiletimer"),
         PredefinedApp(name: "Calendrier", urlScheme: "calshow://", appStoreId: "0-calendar", iconName: "calendar", category: appleCategory, bundleIdentifier: "com.apple.mobilecal"),
         PredefinedApp(name: "Notes", urlScheme: "mobilenotes://", appStoreId: "0-notes", iconName: "note.text", category: appleCategory, bundleIdentifier: "com.apple.mobilenotes"),
